@@ -199,7 +199,7 @@ def get_shared_seg_data():
         mode_data[f'seq_id'] = -1
         mode_data[f'seq_start_id'] = 0
         mode_data[f'seq_end_id'] = -1
-        mode_data[f'subsample'] = 1
+        mode_data[f'subsample'] = 1.0
         mode_data[f'max_length'] = 0
         mode_data[f'offsets_from_json'] = 1
         mode_data[f'params_from_json'] = 1
@@ -348,6 +348,9 @@ def ipsc_post_process(ds_cfg, task_cfg, model_cfg, training):
             subsample = mode_cfg[f'subsample']
             split_suffix = mode_cfg[f'split_suffix']
             split_suffix = mode_cfg[f'split_suffix']
+
+            if subsample % 1 == 0:
+                subsample = int(subsample)
 
             if resize:
                 resize_x = resize_y = resize
@@ -606,7 +609,7 @@ def ipsc_post_process(ds_cfg, task_cfg, model_cfg, training):
 
                     starts_offset, lengths_offset, class_offset = task_utils.get_rle_offsets(
                         starts_offset, lengths_offset, class_offset, length_as_class,
-                        max_length, subsample, shared_coord, n_classes)
+                        max_length, subsample, shared_coord, diff_mask, n_classes)
 
                     model_cfg.coord_vocab_shift = starts_offset
                     model_cfg.len_vocab_shift = lengths_offset

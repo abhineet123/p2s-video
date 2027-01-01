@@ -263,6 +263,7 @@ class TaskSemanticSegmentation(task_lib.Task):
         starts_2d = self.config.dataset.starts_2d
         diff_mask = self.config.dataset.diff_mask
         length_as_class = self.config.dataset.length_as_class
+        bkg_as_class = self.config.dataset.bkg_as_class
         flat_order = self.config.dataset.flat_order
 
         starts_offset = self.config.model.coord_vocab_shift
@@ -309,7 +310,7 @@ class TaskSemanticSegmentation(task_lib.Task):
             np.savetxt('logits.csv', logits_, fmt='%.5f', delimiter=',')
 
             if instance_wise:
-                mask_rec, instance_info_rec, rle_rec_cmp = task_utils.mask_from_instance_wise_tokens(
+                mask_rec, instance_info_rec, _ = task_utils.mask_from_instance_wise_tokens(
                     rle_tokens=rle_,
                     rle_logits=logits_,
                     shape=(n_rows, n_cols),
@@ -344,41 +345,62 @@ class TaskSemanticSegmentation(task_lib.Task):
                     max_seq_len=max_seq_len,
                 )
             else:
-                mask_rec, rle_rec_cmp = task_utils.mask_from_tokens(
-                    rle_,
-                    (n_rows, n_cols),
-                    allow_extra=True,
-                    starts_offset=starts_offset,
-                    lengths_offset=lengths_offset,
-                    class_offset=class_offset,
-                    starts_2d=starts_2d,
-                    multi_class=multi_class,
-                    max_length=max_length,
-                    length_as_class=length_as_class,
-                    flat_order=flat_order,
-                    ignore_invalid=True,
-                    diff_mask=diff_mask,
-                    max_seq_len=None,
-                    n_classes=n_classes,
-                )
-
-                mask_gt, rle_gt_cmp = task_utils.mask_from_tokens(
-                    gt_rle_,
-                    (n_rows, n_cols),
-                    allow_extra=False,
-                    starts_offset=starts_offset,
-                    lengths_offset=lengths_offset,
-                    class_offset=class_offset,
-                    starts_2d=starts_2d,
-                    multi_class=multi_class,
-                    max_length=max_length,
-                    length_as_class=length_as_class,
-                    flat_order=flat_order,
-                    ignore_invalid=False,
-                    diff_mask=diff_mask,
-                    max_seq_len=max_seq_len,
-                    n_classes=n_classes,
-                )
+                if bkg_as_class:
+                    mask_rec = task_utils.mask_from_tokens_bac(
+                        rle_,
+                        (n_rows, n_cols),
+                        length_as_class,
+                        max_length,
+                        lengths_offset,
+                        class_offset,
+                        flat_order,
+                        ignore_invalid=True,
+                    )
+                    mask_gt = task_utils.mask_from_tokens_bac(
+                        gt_rle_,
+                        (n_rows, n_cols),
+                        length_as_class,
+                        max_length,
+                        lengths_offset,
+                        class_offset,
+                        flat_order,
+                        ignore_invalid=False,
+                    )
+                else:
+                    mask_rec, _ = task_utils.mask_from_tokens(
+                        rle_,
+                        (n_rows, n_cols),
+                        allow_extra=True,
+                        starts_offset=starts_offset,
+                        lengths_offset=lengths_offset,
+                        class_offset=class_offset,
+                        starts_2d=starts_2d,
+                        multi_class=multi_class,
+                        max_length=max_length,
+                        length_as_class=length_as_class,
+                        flat_order=flat_order,
+                        ignore_invalid=True,
+                        diff_mask=diff_mask,
+                        max_seq_len=None,
+                        n_classes=n_classes,
+                    )
+                    mask_gt, rle_gt_cmp = task_utils.mask_from_tokens(
+                        gt_rle_,
+                        (n_rows, n_cols),
+                        allow_extra=False,
+                        starts_offset=starts_offset,
+                        lengths_offset=lengths_offset,
+                        class_offset=class_offset,
+                        starts_2d=starts_2d,
+                        multi_class=multi_class,
+                        max_length=max_length,
+                        length_as_class=length_as_class,
+                        flat_order=flat_order,
+                        ignore_invalid=False,
+                        diff_mask=diff_mask,
+                        max_seq_len=max_seq_len,
+                        n_classes=n_classes,
+                    )
                 if mask_from_logits_:
                     mask_logits, rle_logits_cmp = task_utils.mask_from_token_logits(
                         rle_logits=logits_,

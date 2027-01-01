@@ -1,7 +1,6 @@
 {
   "eval": {
-	remote: 'mjmini',
-	proxy: 'e5g',
+	remote: 'e5g',
 	sleep_eval: %%0%%,
 	},
 }

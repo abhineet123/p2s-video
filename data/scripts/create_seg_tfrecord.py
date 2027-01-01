@@ -134,7 +134,7 @@ class Params(paramparse.CFG):
             self.diff_mask = 0
             self.flat_order = 'C'
             self.max_length = 0
-            self.max_length_factor = 0
+            self.max_length_factor = 0.
             self.starts_2d = 0
             self.starts_offset = 1000
             self.lengths_offset = 100
@@ -184,7 +184,7 @@ def get_rle_suffix(params: Params.RLE, multi_class):
         rle_suffixes.append('cw')
 
     if params.max_length_factor > 0:
-        rle_suffixes.append(f'mlf_{params.max_length_factor:d}')
+        rle_suffixes.append(f'mlf_{params.max_length_factor}')
 
     rle_suffix = '-'.join(rle_suffixes) if rle_suffixes else ''
     return rle_suffix
@@ -368,6 +368,7 @@ def generate_annotations(
         image_infos,
         vid_infos,
         skip_tfrecord,
+        out_json_name,
 ):
     for image_info_id, image_info in enumerate(image_infos):
         # seq_id = image_info['seq']
@@ -409,6 +410,7 @@ def generate_annotations(
             image_info,
             vid_info,
             skip_tfrecord,
+            out_json_name,
         )
 
 
@@ -438,6 +440,9 @@ def get_rle_tokens(
             order=params.rle.flat_order,
             return_unsplit=True
         )
+        assert all(class_id > 0 for class_id in class_ids), "class_ids must all be > 0"
+        assert all(length > 0 for length in lengths), "lengths must all be > 0"
+
         rle_cmp = [np.copy(lengths), np.copy(class_ids)]
         rle_cmp_unsplit = [lengths_unsplit, class_ids_unsplit]
         if params.rle.length_as_class:
@@ -543,6 +548,8 @@ def get_rle_tokens(
         bkg_as_class=params.rle.bkg_as_class,
         diff_mask=params.rle.diff_mask,
     )
+    assert all(rle_token > 0 for rle_token in rle_tokens), "rle_tokens must all be > 0"
+
     rle_len = len(rle_tokens)
     if params.rle.bkg_as_class:
         if params.rle.length_as_class:
@@ -590,6 +597,7 @@ def create_tf_example(
         image_info: dict,
         vid_info: dict,
         skip_tfrecord: dict,
+        out_json_name: str,
 ):
     n_classes_with_bkg = len(class_id_to_col)
     multi_class = n_classes_with_bkg > 2
@@ -1033,6 +1041,7 @@ def create_tf_example(
                     append_metrics(
                         dict(lengths=list(lengths_unsplit)), metrics['db'])
 
+
         if rle_len > 0:
             append_metrics(
                 dict(rle_len=f'{rle_len}'), metrics['db'])
@@ -1084,27 +1093,52 @@ def create_tf_example(
             append_metrics(
                 dict(empty_vid=f'{image_id}'), metrics[f'db'])
 
+        for rle_token in rle_tokens:
+            token_to_count = metrics[f'token_to_count']
+            try:
+                token_to_count[rle_token] += 1
+            except KeyError:
+                token_to_count[rle_token] = 1
+
         if params.show and n_runs > 0:
             vis_imgs = []
 
             vis_imgs.append(image)
 
-            rle_rec_cmp = task_utils.rle_from_tokens(
-                rle_tokens,
-                False,
-                mask_sub.shape,
-                params.rle.length_as_class,
-                params.rle.starts_offset,
-                params.rle.lengths_offset,
-                params.rle.class_offset,
-                params.rle.starts_2d,
-                multi_class,
-                params.rle.flat_order,
-            )
-            if params.rle.length_as_class:
-                starts_rec, lac = rle_rec_cmp
-                lengths_rec, class_ids_rec = task_utils.rle_from_lac(lac, max_length_sub)
-                rle_rec_cmp = [starts_rec, lengths_rec, class_ids_rec]
+            if params.rle.bkg_as_class:
+                rle_rec_cmp = task_utils.rle_from_tokens_bac(
+                    rle_tokens=rle_tokens,
+                    shape=mask_sub.shape,
+                    length_as_class=params.rle.length_as_class,
+                    max_length=max_length_sub,
+                    lengths_offset=params.rle.lengths_offset,
+                    class_offset=params.rle.class_offset,
+                    ignore_invalid=False,
+                )
+
+            else:
+                rle_rec_cmp = task_utils.rle_from_tokens(
+                    rle_tokens=rle_tokens,
+                    shape=mask_sub.shape,
+                    allow_extra=False,
+                    length_as_class=params.rle.length_as_class,
+                    starts_offset=params.rle.starts_offset,
+                    lengths_offset=params.rle.lengths_offset,
+                    class_offset=params.rle.class_offset,
+
+                    bkg_as_class=params.rle.bkg_as_class,
+                    starts_2d=params.rle.starts_2d,
+                    multi_class=multi_class,
+                    flat_order=params.rle.flat_order,
+                    ignore_invalid=False,
+                    max_seq_len=None,
+                    no_starts=False,
+                    diff_mask=False,
+                )
+                if params.rle.length_as_class:
+                    starts_rec, lac = rle_rec_cmp
+                    lengths_rec, class_ids_rec = task_utils.rle_from_lac(lac, max_length_sub)
+                    rle_rec_cmp = [starts_rec, lengths_rec, class_ids_rec]
 
             starts_rec, lengths_rec = rle_rec_cmp[:2]
             if multi_class:
@@ -1127,6 +1161,9 @@ def create_tf_example(
                 (n_rows_sub, n_cols_sub),
             )
 
+            if params.check:
+                assert np.all(mask_rec==mask_sub), "mask_rec mismatch"
+
             mask_vis = task_utils.mask_id_to_vis_bgr(mask, class_id_to_col)
             mask_sub_vis = task_utils.mask_id_to_vis_bgr(mask_sub, class_id_to_col)
             mask_rec_vis = task_utils.mask_id_to_vis_bgr(mask_rec, class_id_to_col)
@@ -1147,15 +1184,22 @@ def create_tf_example(
             vis_imgs_1 = np.concatenate((image, mask_vis), axis=1)
             vis_imgs_2 = np.concatenate((mask_sub_vis, mask_rec_vis), axis=1)
             vis_imgs = np.concatenate((vis_imgs_1, vis_imgs_2), axis=0)
-            vis_imgs = cv2.resize(vis_imgs, (960, 960))
-            # vis_txt = ' '.join(vis_txt)
-            vis_imgs = eval_utils.annotate(vis_imgs, f'{image_id}')
-            # cv2.imshow('mask_vis', mask_vis)
-            # cv2.imshow('mask_rec_vis', mask_rec_vis)
-            cv2.imshow('vis_imgs', vis_imgs)
-            k = cv2.waitKey(0)
-            if k == 27:
-                exit()
+
+            if params.show == 2:
+                out_img = linux_path("log", out_json_name, f'{image_id}.png')
+                out_dir = os.path.dirname(out_img)
+                print(f"out_dir: {out_dir}")
+                os.makedirs(out_dir, exist_ok=True)
+                cv2.imwrite(out_img, mask_rec_vis)
+            else:
+                vis_imgs_res = cv2.resize(vis_imgs, (600, 600))
+                vis_imgs_res = eval_utils.annotate(vis_imgs_res, f'{image_id}')
+                # cv2.imshow('mask_vis', mask_vis)
+                # cv2.imshow('mask_rec_vis', mask_rec_vis)
+                cv2.imshow('vis_imgs', vis_imgs_res)
+                k = cv2.waitKey(0)
+                if k == 27:
+                    exit()
 
         if params.rle_to_json:
             image_info['rle_len'] = rle_len
@@ -1289,6 +1333,7 @@ def main():
                 params.rle.max_length = params.patch_height if params.patch_width > 0 else params.resize_y
             if params.rle.max_length_factor > 0:
                 params.rle.max_length = int(params.rle.max_length * params.rle.max_length_factor)
+                print(f"using max_length_factor {params.rle.max_length_factor} with max_length {params.rle.max_length}")
 
     if params.json_path:
         in_json_path = linux_path(params.db_path, params.json_path)
@@ -1368,6 +1413,7 @@ def main():
         method_1={},
         method_2={},
         polygons={},
+        token_to_count={},
     )
 
     out_json_name = in_json_name
@@ -1405,6 +1451,7 @@ def main():
         image_infos=image_infos,
         vid_infos=vid_infos,
         skip_tfrecord=skip_tfrecord,
+        out_json_name=out_json_name,
     )
 
     # for idx, annotations_iter_ in tqdm(enumerate(annotations_iter), total=len(image_infos)):
@@ -1437,14 +1484,24 @@ def main():
     os.makedirs(metrics_dir, exist_ok=True)
 
     for method, metrics_ in metrics.items():
-        for metric_, val in metrics_.items():
-            metrics_path = linux_path(metrics_dir, f'{out_json_name}-{method}-{metric_}.txt')
+        if method == "token_to_count":
+            token_to_count = metrics["token_to_count"]
+            metrics_path = linux_path(metrics_dir, f'{out_json_name}-{method}.txt')
             print(f'metrics_path: {metrics_path}')
-            metrics_path_dir = os.path.dirname(metrics_path)
-            os.makedirs(metrics_path_dir, exist_ok=True)
-
+            unique_tokens = list(token_to_count.keys())
+            unique_tokens.sort()
+            strs = [f'{token}\t{token_to_count[token]}' for token in unique_tokens]
             with open(metrics_path, 'w') as f:
-                f.write('\n'.join(map(str, val)))
+                f.write('\n'.join(strs))
+        else:
+            for metric_, val in metrics_.items():
+                metrics_path = linux_path(metrics_dir, f'{out_json_name}-{method}-{metric_}.txt')
+                print(f'metrics_path: {metrics_path}')
+                metrics_path_dir = os.path.dirname(metrics_path)
+                os.makedirs(metrics_path_dir, exist_ok=True)
+
+                with open(metrics_path, 'w') as f:
+                    f.write('\n'.join(map(str, val)))
 
 
 if __name__ == '__main__':

@@ -582,7 +582,7 @@ def check_rle_tokens(
         n_rows, n_cols = int(n_rows / subsample), int(n_cols / subsample)
 
     if bkg_as_class:
-        mask_rec = mask_from_tokens_no_starts(
+        mask_rec = mask_from_tokens_bac(
             rle_tokens,
             (n_rows, n_cols),
             length_as_class,
@@ -2075,6 +2075,7 @@ def rle_to_lac(rle_cmp, max_length, check=True):
         # no_starts mode
         lengths, class_ids = rle_cmp
 
+
     lac = np.asarray([max_length * (class_id - 1) + length
                       for class_id, length in zip(class_ids, lengths)], dtype=np.int64)
 
@@ -3147,7 +3148,6 @@ def mask_from_class_wise_tokens(
             multi_class=False,
             flat_order=flat_order,
             ignore_invalid=ignore_invalid,
-            max_length=max_length,
         )
         starts, lengths = cls_rle_cmp
         class_ids = [1, ] * len(starts)
@@ -3169,14 +3169,14 @@ def mask_from_class_wise_tokens(
     return mask, rle_cmp
 
 
-def mask_from_tokens_no_starts(
+def rle_from_tokens_bac(
         rle_tokens,
         shape,
         length_as_class,
         max_length,
         lengths_offset,
         class_offset,
-        flat_order,
+        ignore_invalid=False,
 ):
     mask = np.zeros(tuple(shape), dtype=np.uint8)
     if len(rle_tokens) == 0:
@@ -3196,6 +3196,80 @@ def mask_from_tokens_no_starts(
         class_ids = np.copy(rle_tokens[1::2])
         lengths -= lengths_offset
         class_ids -= class_offset
+
+    """convert class_ids from 1-based to 0-based since bkg is treated as a class"""
+    class_ids -= 1
+
+    valid_lengths = lengths > 0
+    assert ignore_invalid or np.all(valid_lengths), "lengths must be > 0"
+
+    """class_ids can be 0 since bkg is treated as a class"""
+    valid_class_ids = class_ids >= 0
+    assert ignore_invalid or np.all(valid_class_ids), "class_ids must be >= 0"
+
+    valid_bool = np.logical_and(valid_lengths, valid_class_ids)
+
+    if ignore_invalid:
+        valid_ids = np.nonzero(valid_bool)
+        lengths = lengths[valid_ids]
+        class_ids = class_ids[valid_ids]
+
+    starts = np.cumsum(lengths[:-1])
+    starts = np.insert(starts, 0, 0)
+
+    frg_run_ids = np.nonzero(class_ids > 0)
+    starts = starts[frg_run_ids]
+    lengths = lengths[frg_run_ids]
+    class_ids = class_ids[frg_run_ids]
+
+    return [starts, lengths, class_ids]
+
+def mask_from_tokens_bac(
+        rle_tokens,
+        shape,
+        length_as_class,
+        max_length,
+        lengths_offset,
+        class_offset,
+        flat_order,
+        ignore_invalid=False,
+):
+    mask = np.zeros(tuple(shape), dtype=np.uint8)
+    if len(rle_tokens) == 0:
+        return mask
+
+    rle_tokens = np.asarray(rle_tokens)
+
+    if length_as_class:
+        assert lengths_offset == class_offset, "lengths_offset and class_offset must be same for length_as_class"
+
+        lac = np.copy(rle_tokens)
+        lac -= class_offset
+        lengths = (lac - 1) % max_length + 1
+        class_ids = (lac - 1) // max_length + 1
+    else:
+        lengths = np.copy(rle_tokens[::2])
+        class_ids = np.copy(rle_tokens[1::2])
+        lengths -= lengths_offset
+        class_ids -= class_offset
+
+
+    """convert class_ids from 1-based to 0-based since bkg is treated as a class"""
+    class_ids -= 1
+
+    valid_lengths = lengths > 0
+    assert ignore_invalid or np.all(valid_lengths), "lengths must be > 0"
+
+    """class_ids can be 0 since bkg is treated as a class"""
+    valid_class_ids = class_ids >= 0
+    assert ignore_invalid or np.all(valid_class_ids), "class_ids must be >= 0"
+
+    valid_bool = np.logical_and(valid_lengths, valid_class_ids)
+
+    if ignore_invalid:
+        valid_ids = np.nonzero(valid_bool)
+        lengths = lengths[valid_ids]
+        class_ids = class_ids[valid_ids]
 
     start = 0
     mask_flat = mask.flatten()
@@ -3523,6 +3597,7 @@ def rle_from_tokens(
         starts_offset, lengths_offset, class_offset,
         starts_2d, multi_class, flat_order,
         ignore_invalid=False,
+        bkg_as_class=False,
         max_seq_len=None,
         no_starts=False,
         diff_mask=False,
@@ -3994,7 +4069,7 @@ def mask_to_rle_bac(mask, max_length, n_classes, order, return_unsplit):
         assert len(starts) == len(lengths), " len mismatch between starts and lengths"
 
         mask_flat = mask.flatten(order=order)
-        class_ids = [mask_flat[k] for k in starts]
+        class_ids = [mask_flat[k] + 1 for k in starts]
 
         lengths_unsplit = lengths
         class_ids_unsplit = class_ids
@@ -4004,7 +4079,7 @@ def mask_to_rle_bac(mask, max_length, n_classes, order, return_unsplit):
             if len(overlong_runs) > 0:
                 starts, lengths = split_runs(overlong_runs, starts, lengths, max_length)
             assert np.all(lengths <= max_length), f"run length cannot be > {max_length}"
-            class_ids = [mask_flat[k] for k in starts]
+            class_ids = [mask_flat[k] + 1 for k in starts]
 
         n_pix = mask.size
         assert np.all(starts <= n_pix - 1), f"starts cannot be > {n_pix - 1}"
@@ -4017,15 +4092,21 @@ def mask_to_rle_bac(mask, max_length, n_classes, order, return_unsplit):
 
 
 def flatten_and_sort_runs(all_starts, all_lengths=None):
-    all_starts = np.concatenate(all_starts, axis=0)
-    sort_idx = np.argsort(all_starts)
-    starts = all_starts[sort_idx].astype(np.int64)
+    if all_starts:
+        all_starts = np.concatenate(all_starts, axis=0)
+        sort_idx = np.argsort(all_starts)
+        starts = all_starts[sort_idx].astype(np.int64)
+    else:
+        starts = []
 
     if all_lengths is None:
         return starts
 
-    all_lengths = np.concatenate(all_lengths, axis=0)
-    lengths = all_lengths[sort_idx].astype(np.int64)
+    if all_lengths:
+        all_lengths = np.concatenate(all_lengths, axis=0)
+        lengths = all_lengths[sort_idx].astype(np.int64)
+    else:
+        lengths = []
     return starts, lengths
 
 

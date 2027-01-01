@@ -1,6 +1,5 @@
 {
-  "eval": {
-	remote: 'grs',
-	proxy: 'z1',
-	},
+  eval: {
+    remote: "z1",
+  },
 }
